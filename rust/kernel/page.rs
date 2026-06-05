@@ -24,9 +24,12 @@ use crate::{
     },
     uaccess::UserSliceReader, //
 };
-use core::ptr::{
-    self,
-    NonNull, //
+use core::{
+    pin::Pin,
+    ptr::{
+        self,
+        NonNull, //
+    }, //
 };
 
 /// A bitwise shift for the page size.
@@ -459,6 +462,67 @@ impl ExclusivePage {
         //    is transparent over `Page`, we can cast the pointer directly.
         //  - The page is never moved out of its allocation, so we can treat it as pinned.
         Ok(unsafe { Owned::from_raw(page.cast()) })
+    }
+
+    /// Reads `dst.len()` bytes from the page at byte offset `offset` into `dst`.
+    ///
+    /// Returns [`EINVAL`] if `offset` plus `dst.len()` extends past the end of the page.
+    pub fn read(&self, dst: &mut [u8], offset: usize) -> Result {
+        // SAFETY: `dst` is valid for writing `dst.len()` bytes. By the type invariant, there are
+        // no writes to the page data while `&self` exists, so this read does not race.
+        unsafe { self.0.read_raw(dst.as_mut_ptr(), offset, dst.len()) }
+    }
+
+    /// Writes `src.len()` bytes from `src` to the page at byte offset `offset`.
+    ///
+    /// Returns [`EINVAL`] if `offset` plus `src.len()` extends past the end of the page.
+    pub fn write(self: Pin<&mut Self>, src: &[u8], offset: usize) -> Result {
+        // SAFETY: `src` is valid for reading `src.len()` bytes. By the type invariant and the
+        // exclusivity of this reference, there is no concurrent access to the page data, so this
+        // write does not race.
+        unsafe { self.0.write_raw(src.as_ptr(), offset, src.len()) }
+    }
+
+    /// Copies `len` bytes from this page to `dst` at the specified byte offset.
+    ///
+    /// Copying starts within both pages at the same offset.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use kernel::error::code::EINVAL;
+    /// use kernel::page::{ExclusivePage, PAGE_SIZE};
+    ///
+    /// let mut src_page = ExclusivePage::alloc_page(GFP_KERNEL)?;
+    /// let mut dst_page = ExclusivePage::alloc_page(GFP_KERNEL)?;
+    ///
+    /// let data = [0xdeu8, 0xad, 0xbe, 0xef];
+    /// src_page.as_pin_mut().write(&data, 0)?;
+    ///
+    /// assert!(src_page.copy_to_page(dst_page.as_pin_mut(), 0, data.len()).is_ok());
+    ///
+    /// let mut buf = [0u8; 4];
+    /// dst_page.read(&mut buf, 0)?;
+    /// assert_eq!(buf, data);
+    ///
+    /// // A copy that would extend past the end of the page fails with `EINVAL`.
+    /// assert_eq!(
+    ///     src_page.copy_to_page(dst_page.as_pin_mut(), 0, PAGE_SIZE + 1),
+    ///     Err(EINVAL),
+    /// );
+    /// # Ok::<(), kernel::error::Error>(())
+    /// ```
+    pub fn copy_to_page(&self, dst: Pin<&mut Self>, offset: usize, len: usize) -> Result {
+        self.0.with_pointer_into_page(offset, len, |src| {
+            // SAFETY:
+            // - If `with_pointer_into_page` calls into this closure, then it has performed a
+            //   bounds check and guarantees that `src` is valid for `len` bytes.
+            // - By the type invariant and the existence of a shared reference to `self`, there
+            //   are no writes to `src` during this call.
+            // - By the type invariant and the exclusivity of `dst`, there are no other reads or
+            //   writes of `dst`'s data during this call.
+            unsafe { dst.0.write_raw(src, offset, len) }
+        })
     }
 }
 
