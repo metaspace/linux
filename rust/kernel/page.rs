@@ -20,8 +20,6 @@ use crate::{
     uaccess::UserSliceReader, //
 };
 use core::{
-    marker::PhantomData,
-    mem::ManuallyDrop,
     ops::{Deref, DerefMut},
     ptr::{
         self,
@@ -435,11 +433,10 @@ impl SafePage {
 
 impl Ownable for SafePage {
     #[inline]
-    unsafe fn release(&mut self) {
-        let ptr: *mut Self = self;
+    unsafe fn release(this: NonNull<Self>) {
         // SAFETY: By the function safety requirements, we have ownership of the page and can free
         // it. Since `SafePage` and `Page` are transparent, we can cast the raw pointer directly.
-        unsafe { bindings::__free_pages(ptr.cast(), 0) };
+        unsafe { bindings::__free_pages(this.as_ptr().cast(), 0) };
     }
 }
 
