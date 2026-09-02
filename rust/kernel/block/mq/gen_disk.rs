@@ -281,16 +281,27 @@ impl<T: Operations> GenDiskBuilder<T> {
             unsafe { bindings::blk_revalidate_disk_zones(gendisk) };
         }
 
-        // If this fails, `cleanup_failure` releases `gendisk` and the queue data, while
-        // `ManuallyDrop` prevents `GenDisk::drop` from running on a disk that was never added to
-        // the VFS. The allocations backing `disk` are leaked on this path.
-        crate::error::to_result(
+        let status = crate::error::to_result(
             // SAFETY: `gendisk` points to a valid and initialized instance of
             // `struct gendisk`.
             unsafe {
                 bindings::device_add_disk(core::ptr::null_mut(), gendisk, core::ptr::null_mut())
             },
-        )?;
+        );
+
+        if let Err(error) = status {
+            // On this path `cleanup_failure` releases `gendisk` and the queue data, and
+            // `ManuallyDrop` prevents `GenDisk::drop` from running on a disk that was never added
+            // to the VFS. Recover the reference counted fields of the suppressed `GenDisk` so
+            // that they are released; only the allocation backing `disk` itself is leaked.
+
+            // SAFETY: `disk` is uniquely owned and its drop is suppressed, so the field is valid
+            // and nothing will access or drop it after this point.
+            drop(unsafe { core::ptr::read(&disk._tagset) });
+            // SAFETY: As above.
+            drop(unsafe { core::ptr::read(&disk.backref) });
+            return Err(error);
+        }
 
         cleanup_failure.dismiss();
 
