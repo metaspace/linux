@@ -331,8 +331,9 @@ impl<'a, T: ForeignOwnable> Guard<'a, T> {
     /// # Examples
     ///
     /// ```
-    /// # use kernel::{prelude::*, xarray::{AllocKind, XArray}};
-    /// let xa = KBox::pin_init(XArray::<KBox<u32>>::new(AllocKind::Alloc1), GFP_KERNEL)?;
+    /// # use kernel::{prelude::*, xarray::{new_xarray, AllocKind, XArray}};
+    /// let xa: Pin<KBox<XArray<KBox<u32>>>> =
+    ///     KBox::pin_init(new_xarray!(AllocKind::Alloc1), GFP_KERNEL)?;
     /// let mut guard = xa.lock();
     ///
     /// // Expanding an empty `Alloc1` array stores an internal zero entry at
