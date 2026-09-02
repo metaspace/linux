@@ -37,6 +37,7 @@ use crate::{
 };
 use core::{
     marker::PhantomData,
+    mem::ManuallyDrop,
     ptr::NonNull, //
 };
 
@@ -237,38 +238,42 @@ impl<T: Operations> GenDiskBuilder<T> {
         // operation, so we will not race.
         unsafe { bindings::set_capacity(gendisk, self.capacity_sectors) };
 
-        cleanup_failure.dismiss();
+        // Perform all fallible allocations before constructing the `GenDisk`,
+        // so that no error path below has to drop a `GenDisk` that was never
+        // added to the VFS. `cleanup_failure` covers all failures until
+        // `device_add_disk` succeeds.
+        let disk = UniqueArc::<GenDisk<T>>::new_uninit(GFP_KERNEL)?;
+
+        let disk_ptr: NonNull<GenDisk<T>> = NonNull::new(UniqueArc::as_ptr(&disk).cast_mut().cast())
+            .expect("Allocation should not be null");
+
+        let backref = Arc::pin_init(
+            // INVARIANT: `disk_ptr` points to the location where the `GenDisk` is written below,
+            // before the `Revocable` is handed out.
+            Revocable::new(GenDiskRef(disk_ptr)),
+            GFP_KERNEL,
+        )?;
 
         // INVARIANT: `gendisk` was initialized above.
-        // INVARIANT: `gendisk` was added to the VFS via `device_add_disk` above.
+        // INVARIANT: `gendisk` is added to the VFS via `device_add_disk` below.
         // INVARIANT: `gendisk.queue.queue_data` is set to `data` in the call to
         // `__blk_mq_alloc_disk` above.
-        let mut disk = UniqueArc::new(
-            GenDisk {
+        let disk: Arc<_> = disk
+            .write(GenDisk {
                 _tagset: tagset,
                 gendisk,
-                backref: Arc::pin_init(
-                    // INVARIANT: We break `GenDiskRef` invariant here, but we restore it below.
-                    Revocable::new(GenDiskRef(NonNull::dangling())),
-                    GFP_KERNEL,
-                )?,
-            },
-            GFP_KERNEL,
-        )?;
+                backref,
+            })
+            .into();
 
-        disk.backref = Arc::pin_init(
-            // INVARIANT: The `GenDisk` in `disk` is a valid for use as a reference.
-            Revocable::new(GenDiskRef(
-                NonNull::new(UniqueArc::as_ptr(&disk).cast_mut()).expect("Should not be null"),
-            )),
-            GFP_KERNEL,
-        )?;
+        // Until `device_add_disk` succeeds below, `cleanup_failure` owns teardown of `gendisk`
+        // and the queue data. Suppress `GenDisk::drop`, which would call `del_gendisk` on a disk
+        // that was never added to the VFS.
+        let disk = ManuallyDrop::new(disk);
 
-        let disk: Arc<_> = disk.into();
-
-        // SAFETY: `disk.gendisk` is valid for write as we initialized it above. We have exclusive
+        // SAFETY: `gendisk` is valid for write as we initialized it above. We have exclusive
         // access.
-        unsafe { (*disk.gendisk).private_data = Arc::as_ptr(&disk).cast_mut().cast() };
+        unsafe { (*gendisk).private_data = Arc::as_ptr(&disk).cast_mut().cast() };
 
         #[cfg(CONFIG_BLK_DEV_ZONED)]
         if self.zoned {
@@ -276,6 +281,9 @@ impl<T: Operations> GenDiskBuilder<T> {
             unsafe { bindings::blk_revalidate_disk_zones(gendisk) };
         }
 
+        // If this fails, `cleanup_failure` releases `gendisk` and the queue data, while
+        // `ManuallyDrop` prevents `GenDisk::drop` from running on a disk that was never added to
+        // the VFS. The allocations backing `disk` are leaked on this path.
         crate::error::to_result(
             // SAFETY: `gendisk` points to a valid and initialized instance of
             // `struct gendisk`.
@@ -284,7 +292,9 @@ impl<T: Operations> GenDiskBuilder<T> {
             },
         )?;
 
-        Ok(disk)
+        cleanup_failure.dismiss();
+
+        Ok(ManuallyDrop::into_inner(disk))
     }
 
     const VTABLE: bindings::block_device_operations = bindings::block_device_operations {
