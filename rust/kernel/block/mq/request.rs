@@ -240,10 +240,10 @@ impl<T: Operations> Owned<Request<T>> {
 impl<T: Operations> Ownable for Request<T> {
     // The `release` implementation frees the underlying request according to the reference
     // counting scheme for `Request`.
-    unsafe fn release(&mut self) {
-        // SAFETY: The safety requirements of this function guarantee that `self`
+    unsafe fn release(this: NonNull<Self>) {
+        // SAFETY: The safety requirements of this function guarantee that `this`
         // is valid for read.
-        let wrapper_ptr = unsafe { Self::wrapper_ptr(self).as_ptr() };
+        let wrapper_ptr = unsafe { Self::wrapper_ptr(this.as_ptr()).as_ptr() };
         // SAFETY: The type invariant of `Request` guarantees that the private
         // data area is initialized and valid.
         let refcount = unsafe { &*RequestDataWrapper::refcount_ptr(wrapper_ptr) };
