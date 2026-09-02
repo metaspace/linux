@@ -322,7 +322,7 @@ impl<T: Operations> GenDiskBuilder<T> {
 
             // SAFETY: `disk` is uniquely owned and its drop is suppressed, so the field is valid
             // and nothing will access or drop it after this point.
-            drop(unsafe { core::ptr::read(&disk._tagset) });
+            drop(unsafe { core::ptr::read(&disk.tag_set) });
             // SAFETY: As above.
             drop(unsafe { core::ptr::read(&disk.backref) });
             return Err(error);
