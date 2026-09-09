@@ -483,8 +483,10 @@ impl<T: Operations> OperationsVTable<T> {
             let initializer = T::new_request_data();
 
             // SAFETY: `pdu` is a valid pointer as established above. We do not touch `pdu` if
-            // `__pinned_init` returns an error. We promise not to move the pointee of `pdu`.
-            unsafe { initializer.__pinned_init(RequestDataWrapper::data_ptr(pdu.as_ptr()))? };
+            // `raw_try_init` returns an error. We promise not to move the pointee of `pdu`.
+            unsafe {
+                pin_init::raw_try_init(RequestDataWrapper::data_ptr(pdu.as_ptr()), initializer)?
+            };
 
             Ok(0)
         })
