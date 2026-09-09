@@ -114,7 +114,7 @@ impl fmt::Display for Bio {
             self.io_vec_count(),
             iter.bi_idx,
             iter.bi_size,
-            iter.bi_bvec_done
+            iter.bi_offset
         )
     }
 }

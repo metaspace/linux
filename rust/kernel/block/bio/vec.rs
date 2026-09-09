@@ -394,7 +394,7 @@ impl<'a> BioSegmentIterator<'a> {
         debug_assert!(self.iter.bi_size > 0);
         // SAFETY: By safety requirement of this function `self.iter.bi_size` is
         // greater than 0.
-        unsafe { self.bvec().bv_offset + self.iter.bi_bvec_done }
+        unsafe { self.bvec().bv_offset + self.iter.bi_offset }
     }
 
     /// Get the number of remaining bytes for the currently indexed `bio_vec`
@@ -412,7 +412,7 @@ impl<'a> BioSegmentIterator<'a> {
         // greater than 0.
         self.iter
             .bi_size
-            .min(unsafe { self.bvec().bv_len } - self.iter.bi_bvec_done)
+            .min(unsafe { self.bvec().bv_len } - self.iter.bi_offset)
     }
 }
 
