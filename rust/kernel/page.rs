@@ -483,6 +483,49 @@ impl ExclusivePage {
         unsafe { self.0.write_raw(src.as_ptr(), offset, src.len()) }
     }
 
+    /// Maps the page and reads from it into the given buffer, with byte-wise atomic writes to
+    /// the buffer.
+    ///
+    /// This method will perform bounds checks on the page offset. If `offset .. offset+len` goes
+    /// outside of the page, then this call returns [`EINVAL`].
+    ///
+    /// # Safety
+    ///
+    /// Callers must ensure that `dst` is valid for atomic writes for `len` bytes for the
+    /// duration of the call.
+    pub unsafe fn read_bytewise_atomic(&self, dst: *mut u8, offset: usize, len: usize) -> Result {
+        // SAFETY:
+        // - By the function safety requirements, `dst` is valid for atomic writes for `len`
+        //   bytes.
+        // - By the type invariant, there are no writes to the page data while `&self` exists, so
+        //   this read does not race with a write to the source page.
+        unsafe { self.0.read_bytewise_atomic(dst, offset, len) }
+    }
+
+    /// Maps the page and writes into it from the given buffer, with byte-wise atomic reads from
+    /// the buffer.
+    ///
+    /// This method will perform bounds checks on the page offset. If `offset .. offset+len` goes
+    /// outside of the page, then this call returns [`EINVAL`].
+    ///
+    /// # Safety
+    ///
+    /// Callers must ensure that `src` is valid for atomic reads for `len` bytes for the duration
+    /// of the call.
+    pub unsafe fn write_bytewise_atomic(
+        self: Pin<&mut Self>,
+        src: *const u8,
+        offset: usize,
+        len: usize,
+    ) -> Result {
+        // SAFETY:
+        // - By the function safety requirements, `src` is valid for atomic reads for `len`
+        //   bytes.
+        // - By the type invariant and the exclusivity of this reference, there is no concurrent
+        //   access to the page data, so this write does not race.
+        unsafe { self.0.write_bytewise_atomic(src, offset, len) }
+    }
+
     /// Copies `len` bytes from this page to `dst` at the specified byte offset.
     ///
     /// Copying starts within both pages at the same offset.
