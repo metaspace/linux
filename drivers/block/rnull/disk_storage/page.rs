@@ -7,7 +7,7 @@ use kernel::{
     },
     memalloc_scope,
     page::{
-        SafePage,
+        ExclusivePage,
         PAGE_SIZE, //
     },
     prelude::*,
@@ -19,7 +19,7 @@ use kernel::{
 static_assert!((PAGE_SIZE >> SECTOR_SHIFT) <= 64);
 
 pub(crate) struct NullBlockPage {
-    page: Owned<SafePage>,
+    page: Owned<ExclusivePage>,
     status: u64,
     block_size: u32,
 }
@@ -29,7 +29,7 @@ impl NullBlockPage {
         memalloc_scope!(let _noio: NoIo);
         Ok(KBox::new(
             Self {
-                page: SafePage::alloc_page(__GFP_ZERO)?,
+                page: ExclusivePage::alloc_page(__GFP_ZERO)?,
                 status: 0,
                 block_size,
             },
@@ -68,11 +68,11 @@ impl NullBlockPage {
         true
     }
 
-    pub(crate) fn page_mut(&mut self) -> &mut Owned<SafePage> {
+    pub(crate) fn page_mut(&mut self) -> &mut Owned<ExclusivePage> {
         &mut self.page
     }
 
-    pub(crate) fn page(&self) -> &Owned<SafePage> {
+    pub(crate) fn page(&self) -> &Owned<ExclusivePage> {
         &self.page
     }
 }
