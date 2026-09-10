@@ -290,8 +290,9 @@ impl<T: Operations> GenDiskBuilder<T> {
         // `device_add_disk` succeeds.
         let disk = UniqueArc::<GenDisk<T>>::new_uninit(GFP_KERNEL)?;
 
-        let disk_ptr: NonNull<GenDisk<T>> = NonNull::new(UniqueArc::as_ptr(&disk).cast_mut().cast())
-            .expect("Allocation should not be null");
+        let disk_ptr: NonNull<GenDisk<T>> =
+            NonNull::new(UniqueArc::as_ptr(&disk).cast_mut().cast())
+                .expect("Allocation should not be null");
 
         let backref = Arc::pin_init(
             // INVARIANT: `disk_ptr` points to the location where the `GenDisk` is written below,
