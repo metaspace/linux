@@ -11,8 +11,8 @@ use crate::{
         Result, //
     },
     page::{
+        ExclusivePage,
         Page,
-        SafePage,
         PAGE_SIZE, //
     },
     prelude::*, //
@@ -101,7 +101,7 @@ impl Segment<'_> {
     ///
     /// Returns the number of bytes copied.
     #[inline(always)]
-    pub fn copy_to_page(&mut self, dst_page: Pin<&mut SafePage>, dst_offset: usize) -> usize {
+    pub fn copy_to_page(&mut self, dst_page: Pin<&mut ExclusivePage>, dst_offset: usize) -> usize {
         self.copy_to_page_limit(dst_page, dst_offset, 0)
     }
 
@@ -118,12 +118,10 @@ impl Segment<'_> {
     #[inline(always)]
     pub fn copy_to_page_limit(
         &mut self,
-        dst_page: Pin<&mut SafePage>,
+        dst_page: Pin<&mut ExclusivePage>,
         dst_offset: usize,
         limit: usize,
     ) -> usize {
-        // SAFETY: We are not moving out of `dst_page`.
-        let dst_page = unsafe { Pin::into_inner_unchecked(dst_page) };
         let src_offset = self.offset() % PAGE_SIZE;
         debug_assert!(dst_offset <= PAGE_SIZE);
         let mut length = (PAGE_SIZE - src_offset)
@@ -142,11 +140,9 @@ impl Segment<'_> {
 
         src_page
             .with_pointer_into_page(src_offset, length, |src| {
-                // SAFETY:
-                // - If `with_pointer_into_page` calls this closure, it has performed bounds
-                //   checking and guarantees that `src` is valid for `length` bytes.
-                // - Any other operations to `src` are atomic or user space operations.
-                // - We have exclusive ownership of `dst_page` and thus this write will not race.
+                // SAFETY: If `with_pointer_into_page` calls this closure, it has performed
+                // bounds checking and guarantees that `src` is valid for atomic reads for
+                // `length` bytes.
                 unsafe { dst_page.write_bytewise_atomic(src, dst_offset, length) }
             })
             .expect("Assertion failure, bounds check failed.");
@@ -164,7 +160,7 @@ impl Segment<'_> {
     /// will advance offset and reduce length of `self`.
     ///
     /// Returns the number of bytes copied.
-    pub fn copy_from_page(&mut self, src_page: &SafePage, src_offset: usize) -> usize {
+    pub fn copy_from_page(&mut self, src_page: &ExclusivePage, src_offset: usize) -> usize {
         let dst_offset = self.offset() % PAGE_SIZE;
         debug_assert!(src_offset <= PAGE_SIZE);
         let length = (PAGE_SIZE - dst_offset)
@@ -178,12 +174,9 @@ impl Segment<'_> {
 
         dst_page
             .with_pointer_into_page(dst_offset, length, |dst| {
-                // SAFETY:
-                // - If `with_pointer_into_page` calls this closure, then it has performed bounds
-                //   checks and guarantees that `dst` is valid for `length` bytes.
-                // - Any other operations to `dst` are atomic or user space operations.
-                // - Since we have a shared reference to `src_page`, the read cannot race with any
-                //   writes to `src_page`.
+                // SAFETY: If `with_pointer_into_page` calls this closure, then it has
+                // performed bounds checks and guarantees that `dst` is valid for atomic writes
+                // for `length` bytes.
                 unsafe { src_page.read_bytewise_atomic(dst, src_offset, length) }
             })
             .expect("Assertion failure, bounds check failed.");
