@@ -8,11 +8,9 @@ use core::{
     convert::Infallible,
     iter,
     marker::PhantomData,
+    ops::{Deref, DerefMut},
     pin::Pin,
-    ptr::{
-        null_mut,
-        NonNull, //
-    },
+    ptr::{null_mut, NonNull},
 };
 pub use entry::{
     Entry,
@@ -243,7 +241,7 @@ impl<T: ForeignOwnable> XArray<T> {
         // SAFETY: `self.xa` is always valid by the type invariant.
         if (unsafe { bindings::xa_trylock(self.xa.get()) } != 0) {
             Some(Guard {
-                xa: self,
+                xa: MutGuard { xa: self },
                 _not_send: NotThreadSafe,
             })
         } else {
@@ -256,9 +254,15 @@ impl<T: ForeignOwnable> XArray<T> {
         // SAFETY: `self.xa` is always valid by the type invariant.
         unsafe { bindings::xa_lock(self.xa.get()) };
         Guard {
-            xa: self,
+            xa: MutGuard { xa: self },
             _not_send: NotThreadSafe,
         }
+    }
+
+    /// TODO
+    pub fn access(self: Pin<&mut Self>) -> MutGuard<'_, T> {
+        let s = unsafe { self.get_unchecked_mut() };
+        MutGuard { xa: s }
     }
 }
 
@@ -282,8 +286,22 @@ impl<T: ForeignOwnable> XArray<T> {
 /// [`insert_entry`]: Guard::insert_entry
 #[must_use = "the lock unlocks immediately when the guard is unused"]
 pub struct Guard<'a, T: ForeignOwnable> {
-    xa: &'a XArray<T>,
+    xa: MutGuard<'a, T>,
     _not_send: NotThreadSafe,
+}
+
+impl<'a, T: ForeignOwnable> Deref for Guard<'a, T> {
+    type Target = MutGuard<'a, T>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.xa
+    }
+}
+
+impl<'a, T: ForeignOwnable> DerefMut for Guard<'a, T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.xa
+    }
 }
 
 impl<T: ForeignOwnable> Drop for Guard<'_, T> {
@@ -291,7 +309,7 @@ impl<T: ForeignOwnable> Drop for Guard<'_, T> {
         // SAFETY:
         // - `self.xa.xa` is always valid by the type invariant.
         // - The caller holds the lock, so it is safe to unlock it.
-        unsafe { bindings::xa_unlock(self.xa.xa.get()) };
+        unsafe { bindings::xa_unlock(self.xa.xa.xa.get()) };
     }
 }
 
@@ -320,7 +338,12 @@ impl<T> From<StoreError<T>> for Error {
     }
 }
 
-impl<'a, T: ForeignOwnable> Guard<'a, T> {
+/// TODO
+pub struct MutGuard<'a, T: ForeignOwnable> {
+    xa: &'a XArray<T>,
+}
+
+impl<'a, T: ForeignOwnable> MutGuard<'a, T> {
     #[inline]
     fn load(&self, index: usize) -> Option<NonNull<c_void>> {
         XArrayState::new(self, index).load()
@@ -665,7 +688,7 @@ fn free_xa_alloc(state: &mut bindings::xa_state) {
 impl<'a, R, T> XArrayState<R>
 where
     T: ForeignOwnable + 'a,
-    R: core::ops::Deref<Target = Guard<'a, T>>,
+    R: core::ops::Deref<Target = MutGuard<'a, T>>,
 {
     #[inline]
     fn new(guard: R, index: usize) -> Self {
@@ -744,7 +767,7 @@ where
 
 // Operations that modify the array require exclusive access to the guard, so
 // they are only implemented for `XArrayState<&mut Guard>`.
-impl<'a, 'b, T: ForeignOwnable> XArrayState<&'b mut Guard<'a, T>> {
+impl<'a, 'b, T: ForeignOwnable> XArrayState<&'b mut MutGuard<'a, T>> {
     /// Stores `new` at the index of this state, returning the previous entry.
     ///
     /// The slot at the index of this state must be occupied. Storing to an
@@ -826,7 +849,7 @@ impl<'a, 'b, T: ForeignOwnable> XArrayState<&'b mut Guard<'a, T>> {
     /// Consumes `self`, releases any preallocated node held in `xa_alloc`, and
     /// returns the inner `&mut Guard`.
     #[inline]
-    pub(crate) fn into_guard(self) -> &'b mut Guard<'a, T> {
+    pub(crate) fn into_guard(self) -> &'b mut MutGuard<'a, T> {
         // Suppress the `Drop` impl so we can move `guard` out by hand.
         let mut this = core::mem::ManuallyDrop::new(self);
         free_xa_alloc(&mut this.state);

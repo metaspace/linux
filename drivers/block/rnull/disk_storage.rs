@@ -80,7 +80,7 @@ impl DiskStorage {
         }
     }
 
-    fn free_sector_tree(tree_access: &mut xarray::Guard<'_, TreeNode>, sector: u64) {
+    fn free_sector_tree(tree_access: &mut xarray::MutGuard<'_, TreeNode>, sector: u64) {
         let index = DiskStorageAccess::to_index(sector);
         if let Some(page) = tree_access.get_mut(index) {
             page.set_free(sector);
@@ -93,8 +93,8 @@ impl DiskStorage {
 
     pub(crate) fn free_sector<'a>(
         &self,
-        cache_guard: &mut xarray::Guard<'a, TreeNode>,
-        disk_guard: &mut xarray::Guard<'a, TreeNode>,
+        cache_guard: &mut xarray::MutGuard<'a, TreeNode>,
+        disk_guard: &mut xarray::MutGuard<'a, TreeNode>,
         sector: u64,
     ) {
         if self.cache_size > 0 {
@@ -117,8 +117,8 @@ impl DiskStorage {
 }
 
 pub(crate) struct DiskStorageAccess<'a, 'b, 'c> {
-    cache_guard: xarray::Guard<'a, TreeNode>,
-    disk_guard: xarray::Guard<'a, TreeNode>,
+    cache_guard: xarray::MutGuard<'a, TreeNode>,
+    disk_guard: xarray::MutGuard<'a, TreeNode>,
     hw_data_guard: &'a mut SpinLockGuard<'b, HwQueueContext>,
     disk_storage: &'a DiskStorage,
     pub(crate) sheaf: Option<XArraySheaf<'c>>,
@@ -131,9 +131,11 @@ impl<'a, 'b, 'c> DiskStorageAccess<'a, 'b, 'c> {
         hw_data_guard: &'a mut SpinLockGuard<'b, HwQueueContext>,
         sheaf: Option<XArraySheaf<'c>>,
     ) -> Self {
+        use core::ops::DerefMut;
+        let x = tree_guard.deref_mut().as_mut().project();
         Self {
-            cache_guard: tree_guard.cache_tree.lock(),
-            disk_guard: tree_guard.disk_tree.lock(),
+            cache_guard: x.cache_tree.access(),
+            disk_guard: x.disk_tree.access(),
             hw_data_guard,
             disk_storage,
             sheaf,
@@ -160,8 +162,8 @@ impl<'a, 'b, 'c> DiskStorageAccess<'a, 'b, 'c> {
     }
 
     fn extract_cache_page_inner<'g>(
-        cache_guard: &mut xarray::Guard<'g, TreeNode>,
-        disk_guard: &mut xarray::Guard<'g, TreeNode>,
+        cache_guard: &mut xarray::MutGuard<'g, TreeNode>,
+        disk_guard: &mut xarray::MutGuard<'g, TreeNode>,
         disk_storage: &DiskStorage,
         hw_data: &mut HwQueueContext,
         sheaf: Option<&mut XArraySheaf<'_>>,

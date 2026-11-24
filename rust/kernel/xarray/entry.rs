@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
 use super::{
-    Guard,
+    MutGuard,
     StoreError,
     XArraySheaf,
     XArrayState, //
@@ -49,14 +49,14 @@ impl<T: ForeignOwnable> Entry<'_, '_, T> {
 
 /// A view into a vacant entry in an XArray.
 pub struct VacantEntry<'a, 'b, T: ForeignOwnable> {
-    state: XArrayState<&'b mut Guard<'a, T>>,
+    state: XArrayState<&'b mut MutGuard<'a, T>>,
 }
 
 impl<'a, 'b, T> VacantEntry<'a, 'b, T>
 where
     T: ForeignOwnable,
 {
-    pub(crate) fn new(guard: &'b mut Guard<'a, T>, index: usize) -> Self {
+    pub(crate) fn new(guard: &'b mut MutGuard<'a, T>, index: usize) -> Self {
         Self {
             state: XArrayState::new(guard, index),
         }
@@ -68,7 +68,7 @@ where
     /// This releases the slot reservation but retains the lock guard so the
     /// caller can perform further operations on the array.
     #[inline]
-    pub fn into_guard(self) -> &'b mut Guard<'a, T> {
+    pub fn into_guard(self) -> &'b mut MutGuard<'a, T> {
         self.state.into_guard()
     }
 
@@ -181,7 +181,7 @@ where
 
 /// A view into an occupied entry in an XArray.
 pub struct OccupiedEntry<'a, 'b, T: ForeignOwnable> {
-    pub(crate) state: XArrayState<&'b mut Guard<'a, T>>,
+    pub(crate) state: XArrayState<&'b mut MutGuard<'a, T>>,
     pub(crate) ptr: NonNull<c_void>,
 }
 
@@ -189,7 +189,7 @@ impl<'a, 'b, T> OccupiedEntry<'a, 'b, T>
 where
     T: ForeignOwnable,
 {
-    pub(crate) fn new(guard: &'b mut Guard<'a, T>, index: usize, ptr: NonNull<c_void>) -> Self {
+    pub(crate) fn new(guard: &'b mut MutGuard<'a, T>, index: usize, ptr: NonNull<c_void>) -> Self {
         Self {
             state: XArrayState::new(guard, index),
             ptr,
@@ -202,7 +202,7 @@ where
     /// This releases the borrow on the entry's slot but retains the lock
     /// guard so the caller can perform further operations on the array.
     #[inline]
-    pub fn into_guard(self) -> &'b mut Guard<'a, T> {
+    pub fn into_guard(self) -> &'b mut MutGuard<'a, T> {
         self.state.into_guard()
     }
 
