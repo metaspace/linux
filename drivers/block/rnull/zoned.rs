@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use crate::{
-    util::*,
-    HwQueueContext, //
-};
+use crate::util::*;
 use kernel::{
     alloc::scoped::{
         NoIo,
@@ -173,18 +170,14 @@ pub(crate) fn init_zone_descriptors(
 }
 
 impl super::NullBlkDevice {
-    pub(crate) fn handle_zoned_command(
-        &self,
-        hw_data: &Pin<&SpinLock<HwQueueContext>>,
-        rq: &mut Owned<mq::Request<Self>>,
-    ) -> Result {
+    pub(crate) fn handle_zoned_command(&self, rq: &mut Owned<mq::Request<Self>>) -> Result {
         use mq::Command::*;
         match rq.command() {
-            ZoneAppend | Write => self.zoned_write(hw_data, rq)?,
+            ZoneAppend | Write => self.zoned_write(rq)?,
             ZoneReset | ZoneResetAll | ZoneOpen | ZoneClose | ZoneFinish => {
                 self.zone_management(rq)?
             }
-            _ => self.zoned_read(hw_data, rq)?,
+            _ => self.zoned_read(rq)?,
         }
 
         Ok(())
@@ -221,11 +214,7 @@ impl super::NullBlkDevice {
         }
     }
 
-    fn zoned_read(
-        &self,
-        hw_data: &Pin<&SpinLock<HwQueueContext>>,
-        rq: &mut Owned<mq::Request<Self>>,
-    ) -> Result {
+    fn zoned_read(&self, rq: &mut Owned<mq::Request<Self>>) -> Result {
         let zone = self.zoned.zone(rq.sector())?;
         let zone = zone.lock();
         if zone.condition == ZoneCondition::Offline {
@@ -234,14 +223,10 @@ impl super::NullBlkDevice {
 
         zone.check_bounds_read(rq.sector(), rq.sectors())?;
 
-        self.handle_regular_command(hw_data, rq)
+        self.handle_regular_command(rq)
     }
 
-    fn zoned_write(
-        &self,
-        hw_data: &Pin<&SpinLock<HwQueueContext>>,
-        rq: &mut Owned<mq::Request<Self>>,
-    ) -> Result {
+    fn zoned_write(&self, rq: &mut Owned<mq::Request<Self>>) -> Result {
         let zone = self.zoned.zone(rq.sector())?;
         let mut zone = zone.lock();
         let append: bool = rq.command() == mq::Command::ZoneAppend;
@@ -256,7 +241,7 @@ impl super::NullBlkDevice {
 
             let mut sectors = rq.sectors();
             self.handle_bad_blocks(rq, &mut sectors)?;
-            return self.transfer(hw_data, rq, rq.command(), sectors);
+            return self.transfer(rq, rq.command(), sectors);
         }
 
         // Check zoned write fits within zone
@@ -300,7 +285,7 @@ impl super::NullBlkDevice {
 
         if self.memory_backed {
             NoIo::with(|| -> Result {
-                self.transfer(hw_data, rq, mq::Command::Write, sectors)?;
+                self.transfer(rq, mq::Command::Write, sectors)?;
                 Ok(())
             })?;
         }

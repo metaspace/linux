@@ -24,28 +24,43 @@ use kernel::alloc::scoped::{
     ScopeKind, //
 };
 use kernel::{
-    bindings, block::{
-        self, SECTOR_SHIFT, badblocks::{
+    bindings,
+    block::{
+        self,
+        badblocks::{
             self,
             BadBlocks, //
-        }, bio::Segment, error::{
+        },
+        bio::Segment,
+        error::{
             BlkError,
             BlkResult, //
-        }, mq::{
-            self, IdleRequest, IoCompletionBatch, Operations, RequestList, RequestTimeoutStatus, TagSet, gen_disk::{
+        },
+        mq::{
+            self,
+            gen_disk::{
                 self,
                 GenDisk,
                 GenDiskRef, //
-            }
+            },
+            IdleRequest, IoCompletionBatch, Operations, RequestList, RequestTimeoutStatus, TagSet,
         },
-    }, error::{
-        Result, code
-    }, ffi, impl_has_hr_timer, new_mutex, new_spinlock, page::PAGE_SIZE, pr_info, prelude::*, revocable::Revocable, str::CString, sync::{
-        Arc, ArcBorrow, Mutex, SetOnce, SpinLock, SpinLockGuard, aref::ARef, atomic::{
-            Atomic, ordering
-        }
-    }, time::{
-        Delta, hrtimer::{
+        SECTOR_SHIFT,
+    },
+    error::{code, Result},
+    ffi, impl_has_hr_timer, new_mutex, new_spinlock,
+    page::PAGE_SIZE,
+    pr_info,
+    prelude::*,
+    revocable::Revocable,
+    str::CString,
+    sync::{
+        aref::ARef,
+        atomic::{ordering, Atomic},
+        Arc, ArcBorrow, Mutex, SetOnce, SpinLock, SpinLockGuard,
+    },
+    time::{
+        hrtimer::{
             self,
             ArcHrTimerHandle,
             HrTimer,
@@ -54,11 +69,15 @@ use kernel::{
             HrTimerPointer,
             HrTimerRestart, //
         },
-    }, types::{
+        Delta,
+    },
+    types::{
         OwnableIntoShared,
         OwnableTryFromShared,
         Owned, //
-    }, uapi::CONFIG_HZ, xarray::XArraySheaf
+    },
+    uapi::CONFIG_HZ,
+    xarray::XArraySheaf,
 };
 use util::*;
 
@@ -594,26 +613,21 @@ impl NullBlkDevice {
 
     fn preload<'b, 'c>(
         tree_guard: &'b mut SpinLockGuard<'c, Pin<KBox<TreeContainer>>>,
-        hw_data_guard: &'b mut SpinLockGuard<'c, HwQueueContext>,
         block_size_bytes: u32,
         sheaf: &'b mut Option<XArraySheaf<'c>>,
     ) -> Result {
         match sheaf {
             Some(sheaf) => {
                 // TODO: This unconditionally drops he locks. No need if sheaf is full.
-                tree_guard.do_unlocked(|| {
-                    hw_data_guard.do_unlocked(|| sheaf.refill(GFP_KERNEL, Self::sheaf_size()))
-                })?;
+                tree_guard.do_unlocked(|| sheaf.refill(GFP_KERNEL, Self::sheaf_size()))?;
             }
             None => {
                 let _ = sheaf.insert(
                     kernel::xarray::xarray_kmem_cache()
                         .sheaf(Self::sheaf_size(), GFP_NOWAIT)
                         .or(tree_guard.do_unlocked(|| {
-                            hw_data_guard.do_unlocked(|| -> Result<_> {
-                                kernel::xarray::xarray_kmem_cache()
-                                    .sheaf(Self::sheaf_size(), GFP_KERNEL)
-                            })
+                            kernel::xarray::xarray_kmem_cache()
+                                .sheaf(Self::sheaf_size(), GFP_KERNEL)
                         }))?,
                 );
             }
@@ -621,10 +635,10 @@ impl NullBlkDevice {
 
         // Another thread may get the lock after we allocate. If this happens, retry.
         // TODO: Why is this a while, could it be `if`?
-        while hw_data_guard.page.is_none() {
-            hw_data_guard.page = Some(tree_guard.do_unlocked(|| {
-                hw_data_guard.do_unlocked(|| NullBlockPage::new(block_size_bytes))
-            })?);
+        while tree_guard.as_mut().as_deref_mut().page.is_none() {
+            let page = tree_guard.do_unlocked(|| NullBlockPage::new(block_size_bytes))?;
+            let x = tree_guard.as_mut().as_deref_mut().project().page;
+            x.replace(page);
         }
 
         Ok(())
@@ -634,7 +648,6 @@ impl NullBlkDevice {
     fn write<'a, 'b, 'c>(
         &'a self,
         tree_guard: &'b mut SpinLockGuard<'c, Pin<KBox<TreeContainer>>>,
-        hw_data_guard: &'b mut SpinLockGuard<'c, HwQueueContext>,
         mut sector: u64,
         mut segment: Segment<'_>,
         bypass_cache: bool,
@@ -643,9 +656,9 @@ impl NullBlkDevice {
 
         while !segment.at_end() {
             // TODO: Maybe try the write without a sheaf. If it fails, allocate and fill a sheaf and retry.
-            Self::preload(tree_guard, hw_data_guard, self.block_size_bytes, &mut sheaf)?;
+            Self::preload(tree_guard, self.block_size_bytes, &mut sheaf)?;
 
-            let mut access = self.storage.access(tree_guard, hw_data_guard, sheaf);
+            let mut access = self.storage.access(tree_guard, sheaf);
 
             // TODO: Maybe check cache size > 0 before doing this.
             if bypass_cache {
@@ -675,9 +688,7 @@ impl NullBlkDevice {
 
         if let Some(sheaf) = sheaf {
             tree_guard.do_unlocked(|| {
-                hw_data_guard.do_unlocked(|| {
-                    sheaf.return_refill(GFP_KERNEL);
-                })
+                sheaf.return_refill(GFP_KERNEL);
             });
         }
 
@@ -688,11 +699,10 @@ impl NullBlkDevice {
     fn read<'a, 'b, 'c>(
         &'a self,
         tree_guard: &'b mut SpinLockGuard<'c, Pin<KBox<TreeContainer>>>,
-        hw_data_guard: &'b mut SpinLockGuard<'c, HwQueueContext>,
         mut sector: u64,
         mut segment: Segment<'_>,
     ) -> Result {
-        let access = self.storage.access(tree_guard, hw_data_guard, None);
+        let access = self.storage.access(tree_guard, None);
 
         while !segment.at_end() {
             let page = access.get_read_page(sector);
@@ -718,7 +728,6 @@ impl NullBlkDevice {
     #[inline(never)]
     fn transfer(
         &self,
-        hw_data: &Pin<&SpinLock<HwQueueContext>>,
         rq: &mut Owned<mq::Request<Self>>,
         command: mq::Command,
         max_sectors: u32,
@@ -727,7 +736,6 @@ impl NullBlkDevice {
         let max_end_sector = sector + <u32 as Into<u64>>::into(max_sectors);
 
         // TODO: Use `PerCpu` to get rid of this lock
-        let mut hw_data_guard = hw_data.lock();
         let mut tree_guard = self.storage.lock();
 
         let skip_cache = rq.flags().contains(mq::RequestFlag::ForcedUnitAccess);
@@ -741,16 +749,10 @@ impl NullBlkDevice {
                 let length_sectors_allowed = segment_length_sectors.min(max_remaining_sectors);
                 segment.truncate(length_sectors_allowed << SECTOR_SHIFT);
                 match command {
-                    mq::Command::Write => self.write(
-                        &mut tree_guard,
-                        &mut hw_data_guard,
-                        sector,
-                        segment,
-                        skip_cache,
-                    )?,
-                    mq::Command::Read => {
-                        self.read(&mut tree_guard, &mut hw_data_guard, sector, segment)?
+                    mq::Command::Write => {
+                        self.write(&mut tree_guard, sector, segment, skip_cache)?
                     }
+                    mq::Command::Read => self.read(&mut tree_guard, sector, segment)?,
                     _ => (),
                 }
                 sector += u64::from(length_sectors_allowed);
@@ -766,7 +768,6 @@ impl NullBlkDevice {
 
     fn handle_regular_command(
         &self,
-        hw_data: &Pin<&SpinLock<HwQueueContext>>,
         rq: &mut Owned<mq::Request<Self>>,
     ) -> Result {
         let mut sectors = rq.sectors();
@@ -778,7 +779,7 @@ impl NullBlkDevice {
                 if rq.command() == mq::Command::Discard {
                     self.storage.discard(rq.sector(), sectors);
                 } else {
-                    self.transfer(hw_data, rq, rq.command(), sectors)?;
+                    self.transfer(rq, rq.command(), sectors)?;
                 }
                 Ok(())
             })?;
@@ -904,7 +905,7 @@ impl NullBlkDevice {
 
         if rq.command() == mq::Command::Flush {
             if this.memory_backed {
-                this.storage.flush(&hw_data);
+                this.storage.flush();
             }
             this.complete_request(rq);
 
@@ -914,13 +915,13 @@ impl NullBlkDevice {
         let status = (|| -> Result {
             #[cfg(CONFIG_BLK_DEV_ZONED)]
             if this.zoned.enabled {
-                this.handle_zoned_command(&hw_data, &mut rq)?;
+                this.handle_zoned_command(&mut rq)?;
             } else {
-                this.handle_regular_command(&hw_data, &mut rq)?;
+                this.handle_regular_command(&mut rq)?;
             }
 
             #[cfg(not(CONFIG_BLK_DEV_ZONED))]
-            this.handle_regular_command(&hw_data, &mut rq)?;
+            this.handle_regular_command(&mut rq)?;
 
             Ok(())
         })();
@@ -1001,7 +1002,6 @@ impl HrTimerCallback for NullBlkDevice {
 }
 
 struct HwQueueContext {
-    page: Option<KBox<disk_storage::NullBlockPage>>,
     poll_queue: kernel::alloc::ringbuffer::KRingBuffer<Owned<mq::Request<NullBlkDevice>>>,
 }
 
@@ -1112,7 +1112,6 @@ impl Operations for NullBlkDevice {
 
         KBox::pin_init(
             new_spinlock!(HwQueueContext {
-                page: None,
                 poll_queue: kernel::alloc::ringbuffer::KRingBuffer::new(
                     tagset_data.queue_depth.try_into()?,
                     GFP_KERNEL,

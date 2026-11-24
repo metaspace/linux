@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0
 
-use super::HwQueueContext;
 use crate::util::*;
 use core::pin::Pin;
 use kernel::{
@@ -55,10 +54,9 @@ impl DiskStorage {
     pub(crate) fn access<'a, 'b, 'c>(
         &'a self,
         tree_guard: &'a mut SpinLockGuard<'b, Pin<KBox<TreeContainer>>>,
-        hw_data_guard: &'a mut SpinLockGuard<'b, HwQueueContext>,
         sheaf: Option<XArraySheaf<'c>>,
-    ) -> DiskStorageAccess<'a, 'b, 'c> {
-        DiskStorageAccess::new(self, tree_guard, hw_data_guard, sheaf)
+    ) -> DiskStorageAccess<'a, 'c> {
+        DiskStorageAccess::new(self, tree_guard, sheaf)
     }
 
     pub(crate) fn lock(&self) -> SpinLockGuard<'_, Pin<KBox<TreeContainer>>> {
@@ -104,10 +102,9 @@ impl DiskStorage {
         Self::free_sector_tree(disk_guard, sector);
     }
 
-    pub(crate) fn flush(&self, hw_data: &Pin<&SpinLock<HwQueueContext>>) {
+    pub(crate) fn flush(&self) {
         let mut tree_guard = self.lock();
-        let mut hw_data_guard = hw_data.lock();
-        let mut access = self.access(&mut tree_guard, &mut hw_data_guard, None);
+        let mut access = self.access(&mut tree_guard, None);
         access.flush()
     }
 
@@ -116,19 +113,18 @@ impl DiskStorage {
     }
 }
 
-pub(crate) struct DiskStorageAccess<'a, 'b, 'c> {
+pub(crate) struct DiskStorageAccess<'a, 'c> {
     cache_guard: xarray::MutGuard<'a, TreeNode>,
     disk_guard: xarray::MutGuard<'a, TreeNode>,
-    hw_data_guard: &'a mut SpinLockGuard<'b, HwQueueContext>,
     disk_storage: &'a DiskStorage,
     pub(crate) sheaf: Option<XArraySheaf<'c>>,
+    page: &'a mut Option<KBox<NullBlockPage>>,
 }
 
-impl<'a, 'b, 'c> DiskStorageAccess<'a, 'b, 'c> {
+impl<'a, 'b, 'c> DiskStorageAccess<'a, 'c> {
     fn new(
         disk_storage: &'a DiskStorage,
         tree_guard: &'a mut SpinLockGuard<'b, Pin<KBox<TreeContainer>>>,
-        hw_data_guard: &'a mut SpinLockGuard<'b, HwQueueContext>,
         sheaf: Option<XArraySheaf<'c>>,
     ) -> Self {
         use core::ops::DerefMut;
@@ -136,9 +132,9 @@ impl<'a, 'b, 'c> DiskStorageAccess<'a, 'b, 'c> {
         Self {
             cache_guard: x.cache_tree.access(),
             disk_guard: x.disk_tree.access(),
-            hw_data_guard,
             disk_storage,
             sheaf,
+            page: x.page,
         }
     }
     fn to_index(sector: u64) -> usize {
@@ -156,8 +152,8 @@ impl<'a, 'b, 'c> DiskStorageAccess<'a, 'b, 'c> {
             &mut self.cache_guard,
             &mut self.disk_guard,
             self.disk_storage,
-            self.hw_data_guard,
             self.sheaf.as_mut(),
+            self.page,
         )
     }
 
@@ -165,8 +161,8 @@ impl<'a, 'b, 'c> DiskStorageAccess<'a, 'b, 'c> {
         cache_guard: &mut xarray::MutGuard<'g, TreeNode>,
         disk_guard: &mut xarray::MutGuard<'g, TreeNode>,
         disk_storage: &DiskStorage,
-        hw_data: &mut HwQueueContext,
         sheaf: Option<&mut XArraySheaf<'_>>,
+        page: &mut Option<KBox<NullBlockPage>>,
     ) -> Option<KBox<NullBlockPage>> {
         let cache_entry = cache_guard.find_next_entry_circular(
             disk_storage.next_flush_sector.load(ordering::Relaxed) as usize,
@@ -188,7 +184,7 @@ impl<'a, 'b, 'c> DiskStorageAccess<'a, 'b, 'c> {
                 disk_entry
                     .insert(cache_entry.remove(), sheaf)
                     .expect("Preload is set up to allow insert without failure");
-                hw_data.page.take().expect("Preload has allocated for us")
+                page.take().expect("Preload has allocated for us")
             }
             xarray::Entry::Occupied(mut disk_entry) => {
                 let mut page = if cache_entry.is_full() {
@@ -232,17 +228,14 @@ impl<'a, 'b, 'c> DiskStorageAccess<'a, 'b, 'c> {
                 let page = if self.disk_storage.cache_size_used.load(ordering::Relaxed)
                     < self.disk_storage.cache_size
                 {
-                    self.hw_data_guard
-                        .page
-                        .take()
-                        .expect("Expected to have a page available")
+                    self.page.take().expect("Expected to have a page available")
                 } else {
                     Self::extract_cache_page_inner(
                         cache_guard,
                         &mut self.disk_guard,
                         self.disk_storage,
-                        self.hw_data_guard,
                         self.sheaf.as_mut(),
+                        self.page,
                     )
                     .expect("Expected to find a page in the cache")
                 };
@@ -267,10 +260,7 @@ impl<'a, 'b, 'c> DiskStorageAccess<'a, 'b, 'c> {
 
         let page = match self.disk_guard.entry(index) {
             xarray::Entry::Vacant(e) => e.insert(
-                self.hw_data_guard
-                    .page
-                    .take()
-                    .expect("Expected page to be available"),
+                self.page.take().expect("Expected page to be available"),
                 self.sheaf.as_mut(),
             )?,
             xarray::Entry::Occupied(e) => e.into_mut(),
@@ -313,6 +303,7 @@ pub(crate) struct TreeContainer {
     disk_tree: XArray<TreeNode>,
     #[pin]
     cache_tree: XArray<TreeNode>,
+    pub(crate) page: Option<KBox<NullBlockPage>>,
 }
 
 impl TreeContainer {
@@ -320,6 +311,7 @@ impl TreeContainer {
         pin_init!(TreeContainer {
             disk_tree <- new_xarray!(xarray::AllocKind::Alloc),
             cache_tree <- new_xarray!(xarray::AllocKind::Alloc),
+            page: None,
         })
     }
 }
