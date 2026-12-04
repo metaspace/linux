@@ -59,7 +59,7 @@ where
 
 pub(crate) fn bytes_to_sectors<T>(bytes: T) -> T
 where
-    T: core::ops::Shl<u32, Output = T>,
+    T: core::ops::Shr<u32, Output = T>,
 {
-    bytes << kernel::block::SECTOR_SHIFT
+    bytes >> kernel::block::SECTOR_SHIFT
 }
